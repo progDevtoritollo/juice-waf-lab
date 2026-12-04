@@ -1,0 +1,21 @@
+# Local credentials and generated files
+.env
+.env.*
+!.env.example
+runtime/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.bak
+*.tmp
+*.log
+*.sqlite
+*.db
+*.pem
+*.key
+# Local exports and editor files
+logs-data*.json
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,105 @@
+name: juice-waf-lab
+
+# One local Compose project. Three local hostnames, one vulnerable application, and the monitoring UI.
+services:
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    restart: unless-stopped
+    expose:
+      - "3000"
+
+  waf:
+    image: owasp/modsecurity-crs:4.25-nginx-lts
+    restart: unless-stopped
+    depends_on:
+      - juice-shop
+    environment:
+      BACKEND: http://juice-shop:3000
+      PORT: "8080"
+      SERVER_NAME: securejuicyshop.test
+      MODSEC_RULE_ENGINE: "On"
+      MODSEC_AUDIT_ENGINE: "RelevantOnly"
+      MODSEC_AUDIT_LOG_FORMAT: "JSON"
+      MODSEC_AUDIT_LOG_TYPE: "Serial"
+      MODSEC_AUDIT_LOG: /var/log/lab/audit.json
+      MODSEC_AUDIT_LOG_PARTS: ABFHZ
+      BLOCKING_PARANOIA: "1"
+      DETECTION_PARANOIA: "1"
+      ANOMALY_INBOUND: "5"
+      ANOMALY_OUTBOUND: "4"
+      ACCESSLOG: /dev/stdout
+      ERRORLOG: /dev/stderr
+    volumes:
+      - ./runtime/waf:/var/log/lab
+      # Narrow Socket.IO false-positive exclusion, loaded before core CRS rules.
+      - ./waf/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
+
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    depends_on:
+      waf:
+        condition: service_healthy
+      juice-shop:
+        condition: service_started
+      openobserve:
+        condition: service_started
+    ports:
+      - "${LAB_BIND_IP:-127.0.0.1}:${LAB_HTTP_PORT:-80}:8080"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./runtime/nginx:/var/log/lab
+
+  waf-log-normalizer:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    depends_on:
+      - waf
+    command: ["python", "-u", "/opt/lab/normalize.py"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./monitoring/collector/normalize.py:/opt/lab/normalize.py:ro
+      - ./runtime/waf:/input:ro
+      - ./runtime/normalized:/output
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+
+  openobserve:
+    image: public.ecr.aws/zinclabs/openobserve:latest
+    restart: unless-stopped
+    ports:
+      - "${LAB_BIND_IP:-127.0.0.1}:${LAB_O2_PORT:-5080}:5080"
+    environment:
+      ZO_ROOT_USER_EMAIL: "${ZO_ROOT_USER_EMAIL:?Run bash scripts/start.sh to create .env}"
+      ZO_ROOT_USER_PASSWORD: "${ZO_ROOT_USER_PASSWORD:?Run bash scripts/start.sh to create .env}"
+      ZO_DATA_DIR: /data
+      ZO_LOCAL_MODE: "true"
+    volumes:
+      - openobserve-data:/data
+
+  vector:
+    image: timberio/vector:0.61.0-debian
+    restart: unless-stopped
+    depends_on:
+      - openobserve
+      - nginx
+      - waf-log-normalizer
+    user: "0:0"  # Read the local-only lab files; no Docker socket is mounted.
+    command: ["--config", "/etc/vector/vector.yaml"]
+    environment:
+      # Vector 0.57+ disables config environment interpolation by default.
+      # Safe for this local lab only: the YAML config is controlled by the project owner.
+      VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION: "true"
+      ZO_ROOT_USER_EMAIL: "${ZO_ROOT_USER_EMAIL:?Run bash scripts/start.sh to create .env}"
+      ZO_ROOT_USER_PASSWORD: "${ZO_ROOT_USER_PASSWORD:?Run bash scripts/start.sh to create .env}"
+    volumes:
+      - ./monitoring/vector/vector.yaml:/etc/vector/vector.yaml:ro
+      - ./runtime/nginx:/logs/nginx:ro
+      - ./runtime/normalized:/logs/waf:ro
+      - vector-data:/var/lib/vector
+
+volumes:
+  openobserve-data:
+  vector-data:

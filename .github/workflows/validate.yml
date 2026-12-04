@@ -1,0 +1,21 @@
+name: Validate Lab
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check scripts
+        run: |
+          bash -n scripts/*.sh
+          python3 -m unittest discover -s tests -v
+          python3 -m compileall -q monitoring/collector scripts
+      - name: Validate Compose syntax (no containers started)
+        env:
+          ZO_ROOT_USER_EMAIL: lab@example.test
+          ZO_ROOT_USER_PASSWORD: Aa1!ciValidationOnly
+        run: docker compose config -q

@@ -1,0 +1,84 @@
+# Read JSONL files and send two separate streams to OpenObserve.
+data_dir: /var/lib/vector
+
+sources:
+  http_jsonl:
+    type: file
+    include: ["/logs/nginx/access.jsonl"]
+    read_from: beginning
+    fingerprint:
+      strategy: device_and_inode
+    max_line_bytes: 262144
+  waf_jsonl:
+    type: file
+    include: ["/logs/waf/events.jsonl"]
+    read_from: beginning
+    fingerprint:
+      strategy: device_and_inode
+    max_line_bytes: 262144
+
+transforms:
+  parse_http:
+    type: remap
+    inputs: [http_jsonl]
+    drop_on_error: true
+    source: |
+      . = parse_json!(string!(.message))
+      .log_source = "nginx"
+      .http_status = to_int!(.status)
+      del(.status)
+  parse_waf:
+    type: remap
+    inputs: [waf_jsonl]
+    drop_on_error: true
+    source: |
+      . = parse_json!(string!(.message))
+      .log_source = "modsecurity"
+
+sinks:
+  o2_http:
+    type: http
+    inputs: [parse_http]
+    uri: http://openobserve:5080/api/default/http_traffic/_json
+    method: post
+    compression: gzip
+    # Credentials come from the same .env used for OpenObserve.
+    # scripts/start.sh recreates Vector after changes to these variables.
+    auth:
+      strategy: basic
+      user: "${ZO_ROOT_USER_EMAIL}"
+      password: "${ZO_ROOT_USER_PASSWORD}"
+    encoding:
+      codec: json
+      timestamp_format: rfc3339
+    request:
+      headers:
+        Content-Type: application/json
+    healthcheck:
+      enabled: true
+      uri: http://openobserve:5080/healthz
+    batch:
+      timeout_secs: 1
+  o2_waf:
+    type: http
+    inputs: [parse_waf]
+    uri: http://openobserve:5080/api/default/waf_events/_json
+    method: post
+    compression: gzip
+    # Credentials come from the same .env used for OpenObserve.
+    # scripts/start.sh recreates Vector after changes to these variables.
+    auth:
+      strategy: basic
+      user: "${ZO_ROOT_USER_EMAIL}"
+      password: "${ZO_ROOT_USER_PASSWORD}"
+    encoding:
+      codec: json
+      timestamp_format: rfc3339
+    request:
+      headers:
+        Content-Type: application/json
+    healthcheck:
+      enabled: true
+      uri: http://openobserve:5080/healthz
+    batch:
+      timeout_secs: 1
